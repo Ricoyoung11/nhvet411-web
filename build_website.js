@@ -2280,13 +2280,18 @@ const htmlContent = `<!DOCTYPE html>
             <textarea id="sub-desc" aria-label="Service Description and Mission" oninput="checkDuplicateVsoFromForm()" onblur="checkDuplicateVsoFromForm()" rows="2" class="w-full rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Service description &amp; mission..."></textarea>
           </div>
 
-          <!-- OPTIONAL SUBMITTER INFO FOR PUBLIC WIKI EDITS -->
+          <!-- SUBMITTER INFO & OPTIONAL NOTE FOR PUBLIC WIKI EDITS -->
           <div id="submitter-info-row" class="pt-2 border-t space-y-1.5">
-            <div class="text-[11px] font-bold text-slate-700">Your Info (Optional — helps moderators verify or follow up with you):</div>
-            <div class="flex flex-col sm-row gap-2">
-              <input type="text" id="sub-submitter-name" aria-label="Your Name or Organization (Optional)" class="flex-1 rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Your Name / Organization (Optional)" />
-              <input type="email" id="sub-submitter-email" aria-label="Your Email for Status Updates (Optional)" class="flex-1 rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Your Email (Optional — for status updates)" />
+            <div class="flex flex-wrap items-center justify-between gap-1">
+              <span class="text-[11px] font-bold text-slate-800">Your Contact Info <span style="color:#991B1B;">*</span></span>
+              <span class="text-[11px] font-semibold text-slate-600">To help moderators - never shown publicly</span>
             </div>
+            <div class="flex flex-col sm-row gap-2">
+              <input type="email" id="sub-submitter-email" aria-label="Your Email (Required — To help moderators - never shown publicly)" oninput="if(document.getElementById('sub-submitter-email-error')) document.getElementById('sub-submitter-email-error').classList.add('hidden')" class="flex-1 rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Your Email * (To help moderators - never shown publicly)" required />
+              <input type="text" id="sub-submitter-name" aria-label="Your Name or Organization (Optional)" class="flex-1 rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Your Name / Organization (Optional)" />
+            </div>
+            <input type="text" id="sub-moderator-note" aria-label="Optional Note to Moderator or Reason for Edit" maxlength="280" class="w-full rounded-lg border px-3 py-2 text-xs bg-white" placeholder="Optional note for moderator / reason for edit (e.g., New Post Commander, updated phone)..." />
+            <div id="sub-submitter-email-error" class="hidden text-[11px] font-bold" style="color:#991B1B;">Please enter your email address (to help moderators - never shown publicly).</div>
           </div>
         </div>
 
@@ -2578,8 +2583,11 @@ const htmlContent = `<!DOCTYPE html>
       modHistoryItems: [],
       modReviewTab: 'pending',
       modHistoryFilter: 'all',
+      modHistorySearch: '',
       modPendingIndex: 0,
       modRejectOpenForId: null,
+      modEditingSubId: null,
+      modConfirmRestoreId: null,
       modActionBusy: false,
       modNewArrivalsCount: 0,
       modLastKnownPendingCount: 0,
@@ -5087,15 +5095,33 @@ const htmlContent = `<!DOCTYPE html>
       return match;
     }
 
-    function toggleSubmitModal(show) {
-      document.getElementById('submit-modal').classList.toggle('hidden', !show);
+    function syncLicenseCheckboxDefault() {
       const licBox = document.getElementById('sub-license-checkbox');
       const licErr = document.getElementById('sub-license-error');
-      if (licBox) licBox.checked = false;
+      if (!licBox) return;
+      const hasUploadedFile = !!(state.uploadedFileObj || state.uploadedFileName);
+      let shouldCheck = false;
+      if (isModeratorLoggedIn()) {
+        shouldCheck = true;
+      } else if (!hasUploadedFile && (state.uploadMode === 'edit' || state.uploadMode === 'add-contact')) {
+        shouldCheck = true;
+      }
+      licBox.checked = shouldCheck;
+      if (shouldCheck && licErr) licErr.classList.add('hidden');
+    }
+
+    function toggleSubmitModal(show) {
+      document.getElementById('submit-modal').classList.toggle('hidden', !show);
+      const licErr = document.getElementById('sub-license-error');
+      const subEmailErr = document.getElementById('sub-submitter-email-error');
       if (licErr) licErr.classList.add('hidden');
+      if (subEmailErr) subEmailErr.classList.add('hidden');
       if (show) {
         updateModeratorUi();
+        syncLicenseCheckboxDefault();
       } else {
+        const licBox = document.getElementById('sub-license-checkbox');
+        if (licBox) licBox.checked = false;
         document.getElementById('sub-success').classList.add('hidden');
         document.getElementById('ai-parse-banner').classList.add('hidden');
         clearUploadedFileState();
@@ -5156,6 +5182,7 @@ const htmlContent = `<!DOCTYPE html>
         renderAddContactTargetBanner(null);
       }
       renderParsedContactsList();
+      syncLicenseCheckboxDefault();
       updateSubmitButtonLabel();
     }
 
@@ -6006,11 +6033,16 @@ const htmlContent = `<!DOCTYPE html>
     function onFlyerSelected() {
       const fileInput = document.getElementById('sub-file');
       const file = fileInput && fileInput.files ? fileInput.files[0] : null;
-      if (!file) return;
+      if (!file) {
+        clearUploadedFileState();
+        syncLicenseCheckboxDefault();
+        return;
+      }
 
       state.uploadedFileObj = file;
       state.uploadedFileMime = file.type || '';
       state.uploadedFileName = file.name;
+      syncLicenseCheckboxDefault();
       const reader = new FileReader();
 
       reader.onload = async function(e) {
@@ -6217,9 +6249,15 @@ const htmlContent = `<!DOCTYPE html>
       }
     }
 
+    function sanitizeSafeEmailAddr(val) {
+      const clean = String(val || '').trim().replace(/[\\r\\n<>]/g, '');
+      if (!clean || clean.indexOf('@') === -1 || /\\s/.test(clean)) return '';
+      return clean;
+    }
+
     function buildSubmitterMailto(email, orgName, statusLabel, reasonText) {
-      const cleanEmail = String(email || '').trim().replace(/[\\r\\n<>]/g, '');
-      if (!cleanEmail || cleanEmail.indexOf('@') === -1) return '';
+      const cleanEmail = sanitizeSafeEmailAddr(email);
+      if (!cleanEmail) return '';
       const subject = 'NHVet411 Resource Directory Update — ' + (orgName || 'Your VSO Submission');
       let body = 'Hello,\\n\\nThank you for contributing to NHVet411.org regarding ' + (orgName || 'your organization') + '.\\n\\n';
       if (statusLabel === 'rejected') {
@@ -6228,6 +6266,163 @@ const htmlContent = `<!DOCTYPE html>
         body += 'Your update has been verified and published live on https://nhvet411.org.\\n\\nRespectfully,\\nNHVet411 Moderation Team';
       }
       return 'mailto:' + cleanEmail + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+    }
+
+    function getSubmissionDiffSummary(baseOrg, payload, useLiveBase) {
+      const p = payload || {};
+      const fieldDiffs = useLiveBase
+        ? computeOrgFieldDiffs(baseOrg, p)
+        : ((Array.isArray(p.changesDiff) && p.changesDiff.length > 0) ? p.changesDiff : computeOrgFieldDiffs(null, p));
+      const replaceContacts = !!p.replaceContacts || (p.uploadMode === 'edit' && !!(baseOrg || p.targetOrgId));
+      const prevContacts = useLiveBase && baseOrg
+        ? (baseOrg.staff_contacts || [])
+        : (Array.isArray(p.previousContacts) ? p.previousContacts : []);
+      const incContacts = Array.isArray(p.incomingContacts) ? p.incomingContacts : [];
+      const contactDiff = computeContactsDiff(prevContacts, incContacts, replaceContacts);
+
+      const bulletLines = [];
+      fieldDiffs.forEach(function(d) {
+        bulletLines.push('• ' + d.label + ': ' + (d.before ? (d.before + ' -> ' + d.after) : d.after));
+      });
+      contactDiff.added.forEach(function(c) {
+        bulletLines.push('• Added Contact: ' + (c.name || 'Contact') + (c.email ? ' (' + c.email + ')' : '') + (c.phone ? ' - ' + c.phone : ''));
+      });
+      contactDiff.updated.forEach(function(u) {
+        bulletLines.push('• Updated Contact: ' + (u.after.name || 'Contact') + (u.after.email ? ' (' + u.after.email + ')' : '') + ' [was: ' + (u.before.name || '') + (u.before.email ? ', ' + u.before.email : '') + ']');
+      });
+      contactDiff.removed.forEach(function(r) {
+        bulletLines.push('• Removed Contact: ' + (r.name || 'Contact') + (r.email ? ' (' + r.email + ')' : ''));
+      });
+      if (p.ampSource || (p.flyerMeta && p.flyerMeta.url)) {
+        bulletLines.push('• Attached Flyer: ' + ((p.flyerMeta && p.flyerMeta.fileName) || 'Resource Flyer'));
+      }
+      return {
+        fieldDiffs: fieldDiffs,
+        contactDiff: contactDiff,
+        bulletLines: bulletLines
+      };
+    }
+
+    function buildVerifyChangesMailto(email, recipientName, orgName, bulletLines, isApprovedAlready) {
+      const cleanEmail = sanitizeSafeEmailAddr(email);
+      if (!cleanEmail) return '';
+      const cleanName = String(recipientName || '').trim();
+      const firstName = (cleanName && cleanName.toLowerCase() !== 'community contributor')
+        ? cleanName.split(/\\s+/)[0]
+        : '';
+      const greeting = firstName ? ('Hi ' + firstName + ',') : 'Hello,';
+      const subject = 'Quick check on NHVet411 update — ' + (orgName || 'Your VSO Listing');
+      const intro = isApprovedAlready
+        ? ('Thank you for helping keep NHVet411.org accurate for New Hampshire veterans. I published the recent update for ' + (orgName || 'your organization') + ', and wanted to quickly double-check with you that everything below is what you intended:')
+        : ('Thank you for submitting an update for ' + (orgName || 'your organization') + ' on NHVet411.org. I wanted to quickly double-check with you that the following changes are what you intended:');
+      const detailsBlock = (Array.isArray(bulletLines) && bulletLines.length > 0)
+        ? bulletLines.join('\\n')
+        : ('• Resource listing update for ' + (orgName || 'your organization'));
+      const body = greeting + '\\n\\n' + intro + '\\n\\n' + detailsBlock + '\\n\\nCould you reply to let me know if everything looks good, or if anything should be adjusted?\\n\\nRespectfully,\\nNHVet411 Moderation Team\\nhttps://nhvet411.org';
+      return 'mailto:' + cleanEmail + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+    }
+
+    function extractSubmissionEmailTargets(item, baseOrg, isPending) {
+      const p = (item && item.payload) || {};
+      const submitterEmail = sanitizeSafeEmailAddr(item && item.submitter_email);
+      const prevList = [];
+      const newList = [];
+
+      function pushUnique(arr, raw) {
+        const clean = sanitizeSafeEmailAddr(raw);
+        if (!clean) return;
+        if (!arr.some(function(x) { return x.toLowerCase() === clean.toLowerCase(); })) {
+          arr.push(clean);
+        }
+      }
+
+      if (p.previousEmail) pushUnique(prevList, p.previousEmail);
+      if (Array.isArray(p.changesDiff)) {
+        p.changesDiff.forEach(function(d) {
+          if (d && d.key === 'email') {
+            if (d.before) pushUnique(prevList, d.before);
+            if (d.after) pushUnique(newList, d.after);
+          }
+        });
+      }
+      if (Array.isArray(p.previousContacts)) {
+        p.previousContacts.forEach(function(c) { if (c && c.email) pushUnique(prevList, c.email); });
+      }
+      if (isPending && baseOrg) {
+        if (baseOrg.email) pushUnique(prevList, baseOrg.email);
+        (baseOrg.staff_contacts || []).forEach(function(c) { if (c && c.email) pushUnique(prevList, c.email); });
+      }
+
+      if (p.email) pushUnique(newList, p.email);
+      if (Array.isArray(p.incomingContacts)) {
+        p.incomingContacts.forEach(function(c) { if (c && c.email) pushUnique(newList, c.email); });
+      }
+      if (!isPending && baseOrg) {
+        if (baseOrg.email) pushUnique(newList, baseOrg.email);
+        (baseOrg.staff_contacts || []).forEach(function(c) { if (c && c.email) pushUnique(newList, c.email); });
+      }
+
+      const prevCardEmail = prevList[0] || '';
+      const newCardEmail = newList.find(function(e) { return !prevCardEmail || e.toLowerCase() !== prevCardEmail.toLowerCase(); }) || newList[0] || '';
+      const cardEmailChanged = !!(
+        (prevCardEmail && newCardEmail && prevCardEmail.toLowerCase() !== newCardEmail.toLowerCase()) ||
+        (p.uploadMode === 'edit' && prevCardEmail && !newCardEmail) ||
+        prevList.some(function(pe) { return newList.length > 0 && !newList.some(function(ne) { return ne.toLowerCase() === pe.toLowerCase(); }); })
+      );
+
+      return {
+        submitterEmail: submitterEmail,
+        prevCardEmail: prevCardEmail,
+        newCardEmail: newCardEmail,
+        cardEmailChanged: cardEmailChanged
+      };
+    }
+
+    function buildModeratorEmailButtonsHtml(item, baseOrg, vsoName, statusMode, diffSummary) {
+      const isPending = (statusMode === 'pending');
+      const isApproved = (statusMode === 'approved');
+      const targets = extractSubmissionEmailTargets(item, baseOrg, isPending);
+      const bullets = (diffSummary && diffSummary.bulletLines) || [];
+      const buttons = [];
+
+      if (statusMode === 'rejected') {
+        const rejReason = (item && item.rejection_reason) || '';
+        if (targets.submitterEmail) {
+          const rejHref = buildSubmitterMailto(targets.submitterEmail, vsoName, 'rejected', rejReason);
+          if (rejHref) buttons.push('<a href="' + escapeHtml(rejHref) + '" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg bg-gold-btn">✉️ Email Submitter</a>');
+        } else {
+          const fallbackRejEmail = targets.newCardEmail || targets.prevCardEmail;
+          const fallbackHref = fallbackRejEmail ? buildSubmitterMailto(fallbackRejEmail, vsoName, 'rejected', rejReason) : '';
+          if (fallbackHref) buttons.push('<a href="' + escapeHtml(fallbackHref) + '" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg bg-gold-btn">✉️ Email Card Contact (' + escapeHtml(fallbackRejEmail) + ')</a>');
+        }
+        return buttons.join('');
+      }
+
+      if (targets.submitterEmail) {
+        const verifyHref = buildVerifyChangesMailto(targets.submitterEmail, item && item.submitter_name, vsoName, bullets, isApproved);
+        if (verifyHref) {
+          buttons.push('<a href="' + escapeHtml(verifyHref) + '" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg bg-gold-btn" title="Open pre-filled email to confirm exact Before/After changes with the submitter">✉️ Verify Changes with Submitter</a>');
+        }
+      }
+
+      const showExtraCardEmails = targets.cardEmailChanged || !targets.submitterEmail;
+      if (showExtraCardEmails && targets.prevCardEmail && targets.prevCardEmail.toLowerCase() !== targets.submitterEmail.toLowerCase()) {
+        const prevHref = buildVerifyChangesMailto(targets.prevCardEmail, '', vsoName, bullets, isApproved);
+        if (prevHref) {
+          const prevLabel = targets.cardEmailChanged ? '✉️ Check Previous Contact (' + escapeHtml(targets.prevCardEmail) + ')' : '✉️ Verify via Card Email (' + escapeHtml(targets.prevCardEmail) + ')';
+          buttons.push('<a href="' + escapeHtml(prevHref) + '" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white text-slate-800 border" title="Verify changes with the card\\x27s previous contact email">' + prevLabel + '</a>');
+        }
+      }
+
+      if (showExtraCardEmails && targets.newCardEmail && targets.newCardEmail.toLowerCase() !== targets.submitterEmail.toLowerCase() && targets.newCardEmail.toLowerCase() !== targets.prevCardEmail.toLowerCase()) {
+        const newHref = buildVerifyChangesMailto(targets.newCardEmail, '', vsoName, bullets, isApproved);
+        if (newHref) {
+          const newLabel = targets.cardEmailChanged ? '✉️ Check New Contact (' + escapeHtml(targets.newCardEmail) + ')' : '✉️ Verify via Card Email (' + escapeHtml(targets.newCardEmail) + ')';
+          buttons.push('<a href="' + escapeHtml(newHref) + '" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white text-slate-800 border" title="Verify changes with the card\\x27s updated contact email">' + newLabel + '</a>');
+        }
+      }
+
+      return buttons.join('');
     }
 
     function computeContactsDiff(previousContacts, incomingContacts, replaceContacts) {
@@ -6851,6 +7046,8 @@ const htmlContent = `<!DOCTYPE html>
       }
       if (wfBar) wfBar.classList.toggle('hidden', !isMod);
       if (submitterRow) submitterRow.classList.toggle('hidden', isMod);
+      const subEmailInput = document.getElementById('sub-submitter-email');
+      if (subEmailInput) subEmailInput.required = !isMod;
 
       if (!isMod) {
         state.submissionWorkflow = 'queue';
@@ -7279,8 +7476,22 @@ const htmlContent = `<!DOCTYPE html>
       const staffName = document.getElementById('sub-staff').value.trim();
       const website = document.getElementById('sub-website').value.trim();
       const desc = document.getElementById('sub-desc').value.trim();
+      const subEmailEl = document.getElementById('sub-submitter-email');
+      const subEmailErr = document.getElementById('sub-submitter-email-error');
       const submitterName = String((document.getElementById('sub-submitter-name') && document.getElementById('sub-submitter-name').value) || '').trim();
-      const submitterEmail = String((document.getElementById('sub-submitter-email') && document.getElementById('sub-submitter-email').value) || '').trim();
+      const submitterEmail = String((subEmailEl && subEmailEl.value) || '').trim();
+      const moderatorNote = String((document.getElementById('sub-moderator-note') && document.getElementById('sub-moderator-note').value) || '').trim();
+
+      if (!isModeratorLoggedIn()) {
+        const validSubEmail = /^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$/.test(submitterEmail);
+        if (!validSubEmail) {
+          if (subEmailErr) subEmailErr.classList.remove('hidden');
+          if (subEmailEl && typeof subEmailEl.focus === 'function') subEmailEl.focus();
+          showToast('⚠️ Please enter your email address (to help moderators - never shown publicly).');
+          return false;
+        }
+      }
+      if (subEmailErr) subEmailErr.classList.add('hidden');
 
       const existingId = document.getElementById('amp-org-select').value;
       let targetOrg = null;
@@ -7367,8 +7578,10 @@ const htmlContent = `<!DOCTYPE html>
           zip: zipInput,
           phone: phone,
           email: email,
+          previousEmail: targetOrg ? (targetOrg.email || '') : '',
           website: website,
           description: desc,
+          moderatorNote: moderatorNote,
           incomingContacts: incomingContacts,
           previousContacts: targetOrg ? (targetOrg.staff_contacts || []) : [],
           conflictChoices: Object.assign({}, state.conflictChoices || {}),
@@ -7424,7 +7637,10 @@ const htmlContent = `<!DOCTYPE html>
               suc.innerHTML = '✅ Thank you! Your ' + targetLabel + ' has been sent to the <strong>NHVet411 Moderation Queue</strong> for verification. Once approved by a moderator, it will publish live statewide.' + modQueueBtn;
             }
             showToast('✅ Submitted ' + (targetOrg ? targetOrg.name : submissionPayload.name) + ' for moderator approval.');
+            const modNoteEl = document.getElementById('sub-moderator-note');
+            if (modNoteEl) modNoteEl.value = '';
             clearUploadedFileState();
+            syncLicenseCheckboxDefault();
             if (isModeratorLoggedIn()) pollModeratorPendingCount(false);
             return;
           } else {
@@ -7436,7 +7652,10 @@ const htmlContent = `<!DOCTYPE html>
               suc.innerHTML = '📋 Staged submission locally (' + targetLabel + ' with <strong>' + incomingContacts.length + ' contact(s)</strong>). Connect Supabase to submit to the live statewide moderation queue.';
             }
             showToast('📋 Staged submission locally for ' + (targetOrg ? targetOrg.name : submissionPayload.name) + '.');
+            const modNoteEl = document.getElementById('sub-moderator-note');
+            if (modNoteEl) modNoteEl.value = '';
             clearUploadedFileState();
+            syncLicenseCheckboxDefault();
             return;
           }
         }
@@ -7555,6 +7774,8 @@ const htmlContent = `<!DOCTYPE html>
       modal.classList.toggle('hidden', !show);
       if (show) {
         state.modRejectOpenForId = null;
+        state.modEditingSubId = null;
+        state.modConfirmRestoreId = null;
         state.modNewArrivalsCount = 0;
         const badgeEl = document.getElementById('rq-new-badge');
         if (badgeEl) badgeEl.classList.add('hidden');
@@ -7569,6 +7790,8 @@ const htmlContent = `<!DOCTYPE html>
     function setReviewQueueTab(tab) {
       state.modReviewTab = (tab === 'history') ? 'history' : 'pending';
       state.modRejectOpenForId = null;
+      state.modEditingSubId = null;
+      state.modConfirmRestoreId = null;
       updateReviewQueueTabButtons();
       if (state.modReviewTab === 'history' && isSupabaseConfigured() && state.modHistoryItems.length === 0) {
         loadReviewHistoryFromSupabase().then(renderReviewQueueModal);
@@ -7579,7 +7802,19 @@ const htmlContent = `<!DOCTYPE html>
 
     function setReviewHistoryFilter(filterVal) {
       state.modHistoryFilter = filterVal || 'all';
+      state.modConfirmRestoreId = null;
       renderReviewQueueModal();
+    }
+
+    function onHistorySearchInput(val) {
+      state.modHistorySearch = String(val || '');
+      state.modConfirmRestoreId = null;
+      const listWrap = document.getElementById('rq-history-cards-wrap');
+      if (listWrap) {
+        listWrap.innerHTML = renderHistoryCardsListHtml();
+      } else {
+        renderReviewQueueModal();
+      }
     }
 
     function updateReviewQueueTabButtons() {
@@ -7640,7 +7875,7 @@ const htmlContent = `<!DOCTYPE html>
       if (!isModeratorLoggedIn() || !isSupabaseConfigured()) return [];
       const token = await getValidModeratorAccessToken();
       if (!token) return [];
-      const endpoint = getSupabaseUrl() + '/rest/v1/pending_submissions?select=*&review_status=in.(approved,rejected)&order=reviewed_at.desc&limit=50';
+      const endpoint = getSupabaseUrl() + '/rest/v1/pending_submissions?select=*&review_status=in.(approved,rejected)&order=reviewed_at.desc&limit=150';
       const res = await fetch(endpoint, { method: 'GET', headers: buildSupabaseHeaders(token) });
       if (!res.ok) return state.modHistoryItems || [];
       const rows = await res.json();
@@ -7673,6 +7908,7 @@ const htmlContent = `<!DOCTYPE html>
       if (total <= 1) return;
       state.modPendingIndex = (state.modPendingIndex + delta + total) % total;
       state.modRejectOpenForId = null;
+      state.modEditingSubId = null;
       renderReviewQueueModal();
     }
 
@@ -7682,6 +7918,7 @@ const htmlContent = `<!DOCTYPE html>
       if (isNaN(n) || n < 0 || n >= total) return;
       state.modPendingIndex = n;
       state.modRejectOpenForId = null;
+      state.modEditingSubId = null;
       renderReviewQueueModal();
     }
 
@@ -7692,6 +7929,77 @@ const htmlContent = `<!DOCTYPE html>
       item.payload.conflictChoices[fieldKey] = choice;
     }
 
+    function toggleEditPendingItem(subId) {
+      if (state.modEditingSubId === subId) {
+        state.modEditingSubId = null;
+        renderReviewQueueModal();
+        return;
+      }
+      const item = (state.modPendingItems || []).find(function(x) { return x.id === subId; });
+      if (item) {
+        if (!item.payload) item.payload = {};
+        const p = item.payload;
+        const targetId = item.target_org_id || p.targetOrgId || null;
+        const baseOrg = targetId ? ORGANIZATIONS.find(function(o) { return o.id === targetId; }) : null;
+        if (baseOrg && p.uploadMode !== 'add-contact') {
+          ['name', 'address', 'city', 'zip', 'phone', 'email', 'website', 'description'].forEach(function(k) {
+            if (p[k] === undefined) p[k] = baseOrg[k] || '';
+          });
+        }
+        if (p.incomingContacts === undefined) {
+          if (baseOrg && p.uploadMode === 'edit') {
+            p.incomingContacts = (baseOrg.staff_contacts || []).map(function(c) {
+              return { name: c.name || '', role: c.role || '', email: c.email || '', phone: c.phone || '', public_opt_in: c.public_opt_in !== false };
+            });
+          } else {
+            p.incomingContacts = [];
+          }
+        }
+      }
+      state.modEditingSubId = subId;
+      state.modRejectOpenForId = null;
+      renderReviewQueueModal();
+    }
+
+    function updatePendingItemField(subId, fieldKey, val) {
+      const item = (state.modPendingItems || []).find(function(x) { return x.id === subId; });
+      if (!item) return;
+      if (!item.payload) item.payload = {};
+      item.payload[fieldKey] = String(val === null || val === undefined ? '' : val);
+      if (item.payload.isMergeMode) {
+        if (!item.payload.conflictChoices) item.payload.conflictChoices = {};
+        item.payload.conflictChoices[fieldKey] = 'uploaded';
+      }
+      item._modEdited = true;
+    }
+
+    function updatePendingItemContact(subId, contactIdx, fieldKey, val) {
+      const item = (state.modPendingItems || []).find(function(x) { return x.id === subId; });
+      if (!item || !item.payload || !Array.isArray(item.payload.incomingContacts)) return;
+      const row = item.payload.incomingContacts[contactIdx];
+      if (!row) return;
+      row[fieldKey] = String(val === null || val === undefined ? '' : val);
+      item._modEdited = true;
+    }
+
+    function addPendingItemContactRow(subId) {
+      const item = (state.modPendingItems || []).find(function(x) { return x.id === subId; });
+      if (!item) return;
+      if (!item.payload) item.payload = {};
+      if (!Array.isArray(item.payload.incomingContacts)) item.payload.incomingContacts = [];
+      item.payload.incomingContacts.push({ name: '', role: '', email: '', phone: '', public_opt_in: true });
+      item._modEdited = true;
+      renderReviewQueueModal();
+    }
+
+    function removePendingItemContactRow(subId, contactIdx) {
+      const item = (state.modPendingItems || []).find(function(x) { return x.id === subId; });
+      if (!item || !item.payload || !Array.isArray(item.payload.incomingContacts)) return;
+      item.payload.incomingContacts.splice(contactIdx, 1);
+      item._modEdited = true;
+      renderReviewQueueModal();
+    }
+
     function toggleRejectBoxForItem(subId) {
       state.modRejectOpenForId = (state.modRejectOpenForId === subId) ? null : subId;
       renderReviewQueueModal();
@@ -7700,6 +8008,133 @@ const htmlContent = `<!DOCTYPE html>
           const ta = document.getElementById('rq-reject-reason-input');
           if (ta) ta.focus();
         }, 40);
+      }
+    }
+
+    function toggleRestoreConfirmForHistoryItem(subId) {
+      state.modConfirmRestoreId = (state.modConfirmRestoreId === subId) ? null : subId;
+      renderReviewQueueModal();
+    }
+
+    async function confirmRestoreHistoryItem(subId) {
+      if (state.modActionBusy) return false;
+      const item = (state.modHistoryItems || []).find(function(x) { return x.id === subId; });
+      if (!item || item.review_status !== 'approved') return false;
+      const payload = item.payload || {};
+      const targetId = item.target_org_id || payload.targetOrgId || null;
+      if (!targetId) return false;
+
+      const localOrg = ORGANIZATIONS.find(function(o) { return o.id === targetId; });
+      if (!localOrg && !isSupabaseConfigured()) return false;
+
+      state.modActionBusy = true;
+      renderReviewQueueModal();
+
+      try {
+        const diffSummary = getSubmissionDiffSummary(null, payload, false);
+        const hasPrevContactsSnapshot = Array.isArray(payload.previousContacts);
+        let baseCurrent = localOrg ? JSON.parse(JSON.stringify(localOrg)) : null;
+
+        let token = null;
+        if (isSupabaseConfigured()) {
+          token = await getValidModeratorAccessToken();
+          if (!token) return false;
+          const fresh = await fetchFreshOrgFromSupabase(targetId);
+          if (fresh) baseCurrent = JSON.parse(JSON.stringify(fresh));
+        }
+        if (!baseCurrent) {
+          throw new Error('Could not locate live organization card to restore.');
+        }
+
+        const restoredOrg = JSON.parse(JSON.stringify(baseCurrent));
+        let cityOrZipRestored = false;
+        diffSummary.fieldDiffs.forEach(function(d) {
+          if (!d || !d.key) return;
+          restoredOrg[d.key] = String(d.before || '');
+          if (d.key === 'city' || d.key === 'zip') cityOrZipRestored = true;
+        });
+
+        if (cityOrZipRestored) {
+          const rCity = String(restoredOrg.city || '').trim();
+          const rZip = String(restoredOrg.zip || '').trim();
+          const matchedGeo = LOOKUP_DATA.zip_lookup.find(function(z) {
+            return (rCity && z.city.toLowerCase() === rCity.toLowerCase()) || (rZip && z.zip === rZip);
+          });
+          const baselineSnap = BASE_ORGANIZATIONS_SNAPSHOT.find(function(b) { return b.id === targetId; });
+          if (matchedGeo) {
+            restoredOrg.city = matchedGeo.city;
+            restoredOrg.zip = rZip || matchedGeo.zip;
+            restoredOrg.county = matchedGeo.county;
+            restoredOrg.region_id = matchedGeo.region_id;
+            restoredOrg.is_statewide = !!(baselineSnap && baselineSnap.is_statewide);
+          } else if (!rCity || rCity.toLowerCase() === 'statewide') {
+            restoredOrg.city = 'Statewide';
+            restoredOrg.county = 'All Counties';
+            restoredOrg.region_id = 'statewide';
+            restoredOrg.is_statewide = true;
+          }
+        }
+
+        const restoredContacts = hasPrevContactsSnapshot
+          ? payload.previousContacts.map(function(c) {
+              return {
+                name: (c.name || '').trim(),
+                role: (c.role || '').trim(),
+                email: (c.email || '').trim(),
+                phone: (c.phone || '').trim(),
+                public_opt_in: c.public_opt_in !== false
+              };
+            })
+          : (restoredOrg.staff_contacts || []);
+
+        restoredOrg.staff_contacts = restoredContacts;
+        restoredOrg.last_verified = new Date().toISOString().slice(0, 10);
+
+        if (isSupabaseConfigured() && token) {
+          const rpcRes = await fetch(getSupabaseUrl() + '/rest/v1/rpc/moderator_save_organization', {
+            method: 'POST',
+            headers: buildSupabaseHeaders(token, { 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              p_org: restoredOrg,
+              p_staff_contacts: restoredContacts,
+              p_amplifier_docs: [],
+              p_replace_contacts: hasPrevContactsSnapshot,
+              p_action: 'moderator_revert_submission'
+            })
+          });
+          if (rpcRes.status === 401 || rpcRes.status === 403) {
+            await signOutModerator(true);
+            return false;
+          }
+          if (!rpcRes.ok) {
+            const errJson = await rpcRes.json().catch(function() { return {}; });
+            throw new Error(errJson.message || 'Restore failed (HTTP ' + rpcRes.status + ').');
+          }
+          payload.restoredAt = new Date().toISOString();
+          payload.restoredBy = (state.modProfile && (state.modProfile.display_name || state.modProfile.email)) || 'Moderator';
+          fetch(getSupabaseUrl() + '/rest/v1/pending_submissions?id=eq.' + encodeURIComponent(item.id), {
+            method: 'PATCH',
+            headers: buildSupabaseHeaders(token, { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' }),
+            body: JSON.stringify({ payload: payload })
+          }).catch(function() {});
+          applyResolvedOrgInMemory({ org: restoredOrg }, false);
+          syncLiveDirectoryFromSupabase();
+        } else {
+          payload.restoredAt = new Date().toISOString();
+          payload.restoredBy = 'Moderator';
+          applyResolvedOrgInMemory({ org: restoredOrg }, true);
+        }
+
+        setReviewQueueNotice('<div class="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 border text-xs font-bold text-emerald-950"><span>↩️ Restored previous values on <strong>' + escapeHtml(restoredOrg.name) + '</strong> live!</span><button type="button" onclick="dismissReviewQueueNotice()" class="px-2 py-0.5 rounded bg-white border text-slate-700 cursor-pointer">✕</button></div>');
+        showToast('↩️ Restored previous values for ' + restoredOrg.name + '.');
+        return true;
+      } catch (err) {
+        setReviewQueueNotice('<div class="flex items-center justify-between gap-2 p-3 rounded-xl border text-xs font-bold" style="background-color:#FEF2F2; border-color:#FCA5A5; color:#991B1B;"><span>⚠️ ' + escapeHtml(err.message || 'Could not restore previous values.') + '</span><button type="button" onclick="dismissReviewQueueNotice()" class="px-2 py-0.5 rounded bg-white border text-slate-700 cursor-pointer">✕</button></div>');
+        return false;
+      } finally {
+        state.modActionBusy = false;
+        state.modConfirmRestoreId = null;
+        renderReviewQueueModal();
       }
     }
 
@@ -7724,6 +8159,132 @@ const htmlContent = `<!DOCTYPE html>
       '</div>';
     }
 
+    function renderHistoryCardsListHtml() {
+      const history = state.modHistoryItems || [];
+      const q = String(state.modHistorySearch || '').trim().toLowerCase();
+      const filtered = history.filter(function(item) {
+        if (state.modHistoryFilter === 'approved' && item.review_status !== 'approved') return false;
+        if (state.modHistoryFilter === 'rejected' && item.review_status !== 'rejected') return false;
+        if (!q) return true;
+        const p = item.payload || {};
+        const hay = [
+          p.targetOrgName || '',
+          p.name || '',
+          item.submitter_name || '',
+          item.submitter_email || '',
+          item.reviewed_by_name || '',
+          item.rejection_reason || '',
+          p.moderatorNote || '',
+          p.email || '',
+          p.previousEmail || ''
+        ].join(' ').toLowerCase();
+        return hay.indexOf(q) !== -1;
+      });
+
+      if (filtered.length === 0) {
+        return '<div class="bg-white rounded-xl p-6 text-center border text-xs text-slate-600 mt-3">No reviewed submissions matched your filter.</div>';
+      }
+
+      const cardsHtml = filtered.map(function(item) {
+        const payload = item.payload || {};
+        const targetId = item.target_org_id || payload.targetOrgId || null;
+        const liveOrg = targetId ? ORGANIZATIONS.find(function(o) { return o.id === targetId; }) : null;
+        const vsoName = payload.targetOrgName || payload.name || (liveOrg && liveOrg.name) || 'Unnamed VSO';
+        const isApproved = item.review_status === 'approved';
+        const statusPill = isApproved
+          ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-950 border">✅ Approved</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border" style="background-color:#FEF2F2; border-color:#FCA5A5; color:#991B1B;">✕ Rejected</span>';
+        const restoredPill = payload.restoredAt
+          ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-100 text-slate-900 border">↩️ Restored</span>'
+          : '';
+        const reviewer = item.reviewed_by_name || 'Moderator';
+        const reviewedTime = formatShortTimestamp(item.reviewed_at || item.created_at);
+        const submittedTime = item.created_at ? formatShortTimestamp(item.created_at) : '';
+        const flyerUrl = sanitizeSafeMediaUrl((payload.flyerMeta && payload.flyerMeta.url) || payload.ampSource || '');
+        const subEmailClean = sanitizeSafeEmailAddr(item.submitter_email);
+        const modNote = String(payload.moderatorNote || '').trim();
+
+        const diffSummary = getSubmissionDiffSummary(null, payload, false);
+        const fCount = diffSummary.fieldDiffs.length;
+        const cCount = diffSummary.contactDiff.added.length + diffSummary.contactDiff.updated.length + diffSummary.contactDiff.removed.length;
+        let diffDrawerHtml = '';
+        if (fCount > 0 || cCount > 0) {
+          const summaryParts = [];
+          if (fCount > 0) summaryParts.push(fCount + ' field' + (fCount === 1 ? '' : 's'));
+          if (cCount > 0) summaryParts.push(cCount + ' contact' + (cCount === 1 ? '' : 's'));
+          const fRows = diffSummary.fieldDiffs.map(function(d) {
+            return '<div class="text-[11px] py-1 border-b border-slate-200">' +
+              '<span class="font-extrabold text-slate-800">' + escapeHtml(d.label) + ':</span> ' +
+              (d.before ? '<span class="text-slate-500">' + escapeHtml(d.before) + ' → </span>' : '') +
+              '<span class="font-semibold text-slate-900">' + escapeHtml(d.after) + '</span>' +
+            '</div>';
+          }).join('');
+          const cRows = []
+            .concat(diffSummary.contactDiff.added.map(function(c) {
+              return '<div class="text-[11px] py-1 text-emerald-950"><strong>+ Added Contact:</strong> ' + escapeHtml(c.name || 'Contact') + (c.email ? ' (' + escapeHtml(c.email) + ')' : '') + (c.phone ? ' • ' + escapeHtml(c.phone) : '') + '</div>';
+            }))
+            .concat(diffSummary.contactDiff.updated.map(function(u) {
+              return '<div class="text-[11px] py-1 text-slate-900"><strong>~ Updated Contact:</strong> ' + escapeHtml(u.after.name || '') + (u.after.email ? ' (' + escapeHtml(u.after.email) + ')' : '') + ' <span class="text-slate-500">(was: ' + escapeHtml(u.before.name || '') + (u.before.email ? ', ' + escapeHtml(u.before.email) : '') + ')</span></div>';
+            }))
+            .concat(diffSummary.contactDiff.removed.map(function(r) {
+              return '<div class="text-[11px] py-1" style="color:#991B1B;"><strong>− Removed Contact:</strong> ' + escapeHtml(r.name || '') + (r.email ? ' (' + escapeHtml(r.email) : '') + '</div>';
+            }))
+            .join('');
+
+          diffDrawerHtml = '<details class="bg-slate-50 rounded-lg p-2.5 border text-xs">' +
+            '<summary class="font-bold text-slate-800 cursor-pointer select-none">🔍 View Exact Changes (' + summaryParts.join(', ') + ')</summary>' +
+            '<div class="mt-2 space-y-1">' + fRows + cRows + '</div>' +
+          '</details>';
+        }
+
+        const emailBtnsHtml = buildModeratorEmailButtonsHtml(item, liveOrg, vsoName, isApproved ? 'approved' : 'rejected', diffSummary);
+        const isUpdateType = (item.submission_type === 'update') || (payload.uploadMode && payload.uploadMode !== 'new') || !!targetId;
+        const canRestore = isApproved && !!liveOrg && isUpdateType && !payload.restoredAt && (fCount > 0 || cCount > 0);
+        const isConfirmingRestore = (state.modConfirmRestoreId === item.id);
+
+        const restoreConfirmHtml = isConfirmingRestore
+          ? '<div class="mt-2 p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs" style="background-color:#FFFBEB; border-color:#D5AD36; color:#181916;">' +
+              '<span>Restore <strong>' + escapeHtml(vsoName) + '</strong> to its field &amp; contact values from before this edit?</span>' +
+              '<div class="flex items-center gap-2">' +
+                '<button type="button" onclick="toggleRestoreConfirmForHistoryItem(\\'' + escapeHtml(item.id) + '\\')" class="px-2.5 py-1 rounded-lg bg-white border font-bold text-slate-700 cursor-pointer">Cancel</button>' +
+                '<button type="button" onclick="confirmRestoreHistoryItem(\\'' + escapeHtml(item.id) + '\\')" ' + (state.modActionBusy ? 'disabled ' : '') + 'class="px-3 py-1 rounded-lg bg-navy text-white font-extrabold cursor-pointer">↩️ Confirm Restore Live</button>' +
+              '</div>' +
+            '</div>'
+          : '';
+
+        return '<div class="bg-white rounded-xl p-4 border shadow-sm space-y-2">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="flex flex-wrap items-center gap-2">' +
+              statusPill +
+              restoredPill +
+              '<span class="text-xs font-extrabold text-slate-900">' + escapeHtml(vsoName) + '</span>' +
+              '<span class="text-[11px] text-slate-500">(' + escapeHtml(payload.uploadMode || item.submission_type || 'update') + ')</span>' +
+            '</div>' +
+            '<span class="text-[11px] text-slate-600">Reviewed by <strong>' + escapeHtml(reviewer) + '</strong>' + (reviewedTime ? ' • ' + escapeHtml(reviewedTime) : '') + '</span>' +
+          '</div>' +
+          '<div class="text-[11px] text-slate-600">' +
+            '<strong>Submitted by:</strong> ' + escapeHtml(item.submitter_name || 'Community Contributor') +
+            (subEmailClean ? ' (<a href="mailto:' + escapeHtml(subEmailClean) + '" class="text-blue-700 font-semibold hover:underline">' + escapeHtml(subEmailClean) + '</a>)' : '') +
+            (submittedTime && submittedTime !== reviewedTime ? ' • Submitted ' + escapeHtml(submittedTime) : '') +
+          '</div>' +
+          (modNote ? '<div class="p-2.5 rounded-lg bg-blue-50 border text-xs text-slate-800"><strong>💬 Submitter Note:</strong> ' + escapeHtml(modNote) + '</div>' : '') +
+          (!isApproved && item.rejection_reason
+            ? '<div class="p-2.5 rounded-lg border text-xs" style="background-color:#FFF7ED; border-color:#FDBA74; color:#7C2D12;"><strong>Rejection Reason:</strong> ' + escapeHtml(item.rejection_reason) + '</div>'
+            : '') +
+          diffDrawerHtml +
+          '<div class="flex flex-wrap items-center gap-2 pt-1">' +
+            emailBtnsHtml +
+            (liveOrg ? '<button type="button" onclick="jumpToVsoCard(\\'' + escapeHtml(liveOrg.id) + '\\')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border cursor-pointer">👁️ Jump to Live Card</button>' : '') +
+            (flyerUrl ? '<button type="button" data-flyer-url="' + escapeHtml(flyerUrl) + '" data-flyer-title="' + escapeHtml(vsoName) + '" onclick="openFlyerLightboxFromEl(this)" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border cursor-pointer">📄 View Attached Flyer</button>' : '') +
+            (canRestore ? '<button type="button" onclick="toggleRestoreConfirmForHistoryItem(\\'' + escapeHtml(item.id) + '\\')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white text-slate-800 border cursor-pointer" title="Undo this approved edit and restore prior values">↩️ Restore Previous Values</button>' : '') +
+          '</div>' +
+          restoreConfirmHtml +
+        '</div>';
+      }).join('');
+
+      return '<div class="space-y-2.5 mt-3">' + cardsHtml + '</div>';
+    }
+
     function renderReviewQueueModal() {
       const body = document.getElementById('review-queue-body');
       if (!body) return;
@@ -7738,12 +8299,6 @@ const htmlContent = `<!DOCTYPE html>
 
       // HISTORY TAB
       if (state.modReviewTab === 'history') {
-        const filtered = history.filter(function(item) {
-          if (state.modHistoryFilter === 'approved') return item.review_status === 'approved';
-          if (state.modHistoryFilter === 'rejected') return item.review_status === 'rejected';
-          return true;
-        });
-
         const filterBar = '<div class="flex flex-wrap items-center justify-between gap-2 bg-slate-100 px-3.5 py-2.5 rounded-xl border text-xs">' +
           '<div class="flex flex-wrap items-center gap-1.5">' +
             '<span class="font-extrabold text-slate-800">Filter History:</span>' +
@@ -7751,49 +8306,13 @@ const htmlContent = `<!DOCTYPE html>
             '<button type="button" onclick="setReviewHistoryFilter(\\'approved\\')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ' + (state.modHistoryFilter === 'approved' ? 'bg-olive text-white' : 'bg-white text-slate-700 border') + '">✅ Approved</button>' +
             '<button type="button" onclick="setReviewHistoryFilter(\\'rejected\\')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ' + (state.modHistoryFilter === 'rejected' ? 'bg-red-600 text-white' : 'bg-white text-slate-700 border') + '">✕ Rejected</button>' +
           '</div>' +
-          '<button type="button" onclick="setReviewQueueTab(\\'pending\\')" class="text-[11px] font-extrabold text-slate-800 bg-white px-3 py-1 rounded-lg border cursor-pointer">← Back to Pending (' + pending.length + ')</button>' +
+          '<div class="flex flex-wrap items-center gap-2">' +
+            '<input type="text" id="rq-history-search-input" aria-label="Search moderation history by organization or submitter" value="' + escapeHtml(state.modHistorySearch || '') + '" oninput="onHistorySearchInput(this.value)" placeholder="Search VSO, submitter, email..." class="rounded-lg border px-2.5 py-1 text-xs bg-white text-slate-800" style="min-width:190px;" />' +
+            '<button type="button" onclick="setReviewQueueTab(\\'pending\\')" class="text-[11px] font-extrabold text-slate-800 bg-white px-3 py-1 rounded-lg border cursor-pointer">← Back to Pending (' + pending.length + ')</button>' +
+          '</div>' +
         '</div>';
 
-        if (filtered.length === 0) {
-          body.innerHTML = filterBar + '<div class="bg-white rounded-xl p-6 text-center border text-xs text-slate-600 mt-3">No reviewed submissions found for this filter yet.</div>';
-          return;
-        }
-
-        const historyCards = filtered.map(function(item) {
-          const payload = item.payload || {};
-          const vsoName = payload.targetOrgName || payload.name || 'Unnamed VSO';
-          const isApproved = item.review_status === 'approved';
-          const statusPill = isApproved
-            ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-950 border">✅ Approved</span>'
-            : '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border" style="background-color:#FEF2F2; border-color:#FCA5A5; color:#991B1B;">✕ Rejected</span>';
-          const reviewer = item.reviewed_by_name || 'Moderator';
-          const reviewedTime = formatShortTimestamp(item.reviewed_at || item.created_at);
-          const flyerUrl = sanitizeSafeMediaUrl((payload.flyerMeta && payload.flyerMeta.url) || payload.ampSource || '');
-          const mailtoHref = (!isApproved && item.submitter_email)
-            ? buildSubmitterMailto(item.submitter_email, vsoName, 'rejected', item.rejection_reason || '')
-            : '';
-
-          return '<div class="bg-white rounded-xl p-4 border shadow-sm space-y-2">' +
-            '<div class="flex flex-wrap items-center justify-between gap-2">' +
-              '<div class="flex flex-wrap items-center gap-2">' +
-                statusPill +
-                '<span class="text-xs font-extrabold text-slate-900">' + escapeHtml(vsoName) + '</span>' +
-                '<span class="text-[11px] text-slate-500">(' + escapeHtml(payload.uploadMode || item.submission_type || 'update') + ')</span>' +
-              '</div>' +
-              '<span class="text-[11px] text-slate-600">Reviewed by <strong>' + escapeHtml(reviewer) + '</strong>' + (reviewedTime ? ' • ' + escapeHtml(reviewedTime) : '') + '</span>' +
-            '</div>' +
-            '<div class="text-[11px] text-slate-600"><strong>Submitted by:</strong> ' + escapeHtml(item.submitter_name || 'Community Contributor') + (item.submitter_email ? ' (' + escapeHtml(item.submitter_email) + ')' : '') + '</div>' +
-            (!isApproved && item.rejection_reason
-              ? '<div class="p-2.5 rounded-lg border text-xs" style="background-color:#FFF7ED; border-color:#FDBA74; color:#7C2D12;"><strong>Rejection Reason:</strong> ' + escapeHtml(item.rejection_reason) + '</div>'
-              : '') +
-            '<div class="flex flex-wrap items-center gap-2 pt-1">' +
-              (mailtoHref ? '<a href="' + escapeHtml(mailtoHref) + '" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg bg-gold-btn">✉️ Email Submitter</a>' : '') +
-              (flyerUrl ? '<button type="button" data-flyer-url="' + escapeHtml(flyerUrl) + '" data-flyer-title="' + escapeHtml(vsoName) + '" onclick="openFlyerLightboxFromEl(this)" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border cursor-pointer">📄 View Attached Flyer</button>' : '') +
-            '</div>' +
-          '</div>';
-        }).join('');
-
-        body.innerHTML = filterBar + '<div class="space-y-2.5 mt-3">' + historyCards + '</div>';
+        body.innerHTML = filterBar + '<div id="rq-history-cards-wrap">' + renderHistoryCardsListHtml() + '</div>';
         return;
       }
 
@@ -7819,6 +8338,8 @@ const htmlContent = `<!DOCTYPE html>
       const vsoName = payload.targetOrgName || payload.name || (baseOrg && baseOrg.name) || 'Unnamed VSO';
       const flyerColHtml = renderFlyerPreviewColumn(payload, vsoName);
       const hasFlyer = !!flyerColHtml;
+      const isEditingItem = (state.modEditingSubId === item.id);
+      const modNote = String(payload.moderatorNote || '').trim();
 
       const modeBadges = {
         'new': '<span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-emerald-100 text-emerald-950 border">🆕 New VSO Proposal</span>',
@@ -7843,46 +8364,105 @@ const htmlContent = `<!DOCTYPE html>
         '<select onchange="jumpToPendingIndex(this.value)" aria-label="Jump to pending submission" class="rounded-lg border px-2.5 py-1.5 text-xs font-semibold bg-white text-slate-800" style="max-width:260px;">' + jumpOptions + '</select>' +
       '</div>';
 
-      // Field Changes Diff Section
-      const liveDiffs = computeOrgFieldDiffs(baseOrg, payload);
+      const pendingDiffSummary = getSubmissionDiffSummary(baseOrg, payload, true);
+      const pendingVerifyBtnsHtml = buildModeratorEmailButtonsHtml(item, baseOrg, vsoName, 'pending', pendingDiffSummary);
+
       let fieldsHtml = '';
-      if (liveDiffs.length > 0) {
-        fieldsHtml = '<div class="space-y-1.5">' +
-          '<div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">' + (baseOrg ? 'Proposed Field Changes' : 'Submitted Organization Details') + '</div>' +
-          liveDiffs.map(function(d) {
-            return '<div class="review-diff-row">' +
-              '<div class="text-[11px] font-extrabold text-slate-800">' + escapeHtml(d.label) + '</div>' +
-              (d.before ? '<div class="text-[11px] text-slate-500"><strong>Current:</strong> ' + escapeHtml(d.before) + '</div>' : '') +
-              '<div class="text-xs font-semibold text-slate-900"><strong>' + (d.before ? 'Proposed:' : 'Value:') + '</strong> ' + escapeHtml(d.after) + '</div>' +
+      let contactsHtml = '';
+
+      if (isEditingItem) {
+        const isAddContactOnly = (payload.uploadMode === 'add-contact');
+        const editFieldsSpec = isAddContactOnly
+          ? [
+              { key: 'phone', label: 'Organization Phone (Optional)' },
+              { key: 'email', label: 'Organization Primary Email (Optional)' }
+            ]
+          : [
+              { key: 'name', label: 'Organization Name' },
+              { key: 'address', label: 'Street / Venue' },
+              { key: 'city', label: 'City / Coverage' },
+              { key: 'zip', label: 'ZIP Code' },
+              { key: 'phone', label: 'Phone' },
+              { key: 'email', label: 'Primary Email' },
+              { key: 'website', label: 'Website' },
+              { key: 'description', label: 'Description & Services', multiline: true }
+            ];
+
+        fieldsHtml = '<div class="space-y-2 p-3 rounded-xl border" style="background-color:#F7F4EC; border-color:#D5CCB8;">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-900">✏️ Inline Moderator Cleanup (Edit Before Approving)</span>' +
+            '<button type="button" onclick="toggleEditPendingItem(\\'' + escapeHtml(item.id) + '\\')" class="text-[11px] font-bold px-2.5 py-0.5 rounded bg-white border text-slate-800 cursor-pointer">✓ Preview Diff</button>' +
+          '</div>' +
+          editFieldsSpec.map(function(spec) {
+            const curVal = baseOrg ? String(baseOrg[spec.key] || '').trim() : '';
+            const propVal = String(payload[spec.key] || '');
+            const curHint = curVal ? '<div class="text-[10px] text-slate-500">Current on card: ' + escapeHtml(curVal) + '</div>' : '';
+            const ctrlHtml = spec.multiline
+              ? '<textarea rows="3" aria-label="' + escapeHtml(spec.label) + '" oninput="updatePendingItemField(\\'' + escapeHtml(item.id) + '\\', \\'' + spec.key + '\\', this.value)" class="w-full rounded-lg border px-2.5 py-1.5 text-xs bg-white text-slate-900">' + escapeHtml(propVal) + '</textarea>'
+              : '<input type="text" aria-label="' + escapeHtml(spec.label) + '" value="' + escapeHtml(propVal) + '" oninput="updatePendingItemField(\\'' + escapeHtml(item.id) + '\\', \\'' + spec.key + '\\', this.value)" class="w-full rounded-lg border px-2.5 py-1.5 text-xs bg-white text-slate-900" />';
+            return '<div class="space-y-0.5">' +
+              '<label class="text-[11px] font-bold text-slate-800" style="display:block;">' + escapeHtml(spec.label) + '</label>' +
+              curHint +
+              ctrlHtml +
             '</div>';
           }).join('') +
         '</div>';
-      } else {
-        fieldsHtml = '<div class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border">No core organization text fields changed (contact or flyer update only).</div>';
-      }
 
-      // Contacts Diff Section
-      const replaceContacts = !!payload.replaceContacts || (payload.uploadMode === 'edit' && !!baseOrg);
-      const prevContacts = baseOrg ? (baseOrg.staff_contacts || []) : (payload.previousContacts || []);
-      const incContacts = Array.isArray(payload.incomingContacts) ? payload.incomingContacts : [];
-      const cDiff = computeContactsDiff(prevContacts, incContacts, replaceContacts);
-
-      let contactsHtml = '';
-      if (cDiff.added.length > 0 || cDiff.updated.length > 0 || cDiff.removed.length > 0) {
-        contactsHtml = '<div class="space-y-1.5 pt-2 border-t">' +
-          '<div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">👥 Staff / POC Contact Changes</div>' +
-          cDiff.added.map(function(c) {
-            return '<div class="text-xs p-2 rounded-lg bg-emerald-50 border text-emerald-950"><strong>+ Add:</strong> ' + escapeHtml(c.name || 'Contact') + (c.email ? ' • ' + escapeHtml(c.email) : '') + (c.phone ? ' • ' + escapeHtml(c.phone) : '') + '</div>';
-          }).join('') +
-          cDiff.updated.map(function(u) {
-            return '<div class="text-xs p-2 rounded-lg bg-indigo-50 border text-slate-900"><strong>~ Update:</strong> ' + escapeHtml(u.after.name || '') + (u.after.email ? ' • ' + escapeHtml(u.after.email) : '') + ' <span class="text-[11px] text-slate-500">(was: ' + escapeHtml(u.before.name || '') + (u.before.email ? ', ' + escapeHtml(u.before.email) : '') + ')</span></div>';
-          }).join('') +
-          cDiff.removed.map(function(r) {
-            return '<div class="text-xs p-2 rounded-lg border" style="background-color:#FEF2F2; border-color:#FCA5A5; color:#991B1B;"><strong>− Remove:</strong> ' + escapeHtml(r.name || '') + (r.email ? ' • ' + escapeHtml(r.email) : '') + '</div>';
-          }).join('') +
+        const editContacts = Array.isArray(payload.incomingContacts) ? payload.incomingContacts : [];
+        contactsHtml = '<div class="space-y-2 pt-2 border-t">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-800">👥 Editable Staff / POC Contacts (' + editContacts.length + ')</span>' +
+            '<button type="button" onclick="addPendingItemContactRow(\\'' + escapeHtml(item.id) + '\\')" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg border cursor-pointer" style="background-color:#F7F0D6; border-color:#D5AD36; color:#181916;">+ Add Contact Row</button>' +
+          '</div>' +
+          (editContacts.length === 0
+            ? '<div class="text-[11px] text-slate-500 italic bg-slate-50 p-2 rounded-lg border">No staff contacts in this submission. Click + Add Contact Row to include one.</div>'
+            : editContacts.map(function(c, cIdx) {
+                return '<div class="flex flex-wrap items-center gap-1.5 bg-slate-50 p-2 rounded-lg border">' +
+                  '<input type="text" aria-label="Contact Name" value="' + escapeHtml(c.name || '') + '" oninput="updatePendingItemContact(\\'' + escapeHtml(item.id) + '\\', ' + cIdx + ', \\'name\\', this.value)" placeholder="Full Name" class="flex-1 rounded border px-2 py-1 text-[11px] font-semibold bg-white" style="min-width:110px;" />' +
+                  '<input type="text" aria-label="Contact Role" value="' + escapeHtml(c.role || '') + '" oninput="updatePendingItemContact(\\'' + escapeHtml(item.id) + '\\', ' + cIdx + ', \\'role\\', this.value)" placeholder="Role / Title" class="flex-1 rounded border px-2 py-1 text-[11px] bg-white" style="min-width:90px;" />' +
+                  '<input type="email" aria-label="Contact Email" value="' + escapeHtml(c.email || '') + '" oninput="updatePendingItemContact(\\'' + escapeHtml(item.id) + '\\', ' + cIdx + ', \\'email\\', this.value)" placeholder="Email" class="flex-1 rounded border px-2 py-1 text-[11px] bg-white" style="min-width:120px;" />' +
+                  '<input type="text" aria-label="Contact Phone" value="' + escapeHtml(c.phone || '') + '" oninput="updatePendingItemContact(\\'' + escapeHtml(item.id) + '\\', ' + cIdx + ', \\'phone\\', this.value)" placeholder="Phone" class="rounded border px-2 py-1 text-[11px] bg-white" style="width:105px;" />' +
+                  '<button type="button" aria-label="Remove contact row" onclick="removePendingItemContactRow(\\'' + escapeHtml(item.id) + '\\', ' + cIdx + ')" class="text-[11px] font-bold text-slate-600 px-2 py-1 rounded bg-white border cursor-pointer">✕</button>' +
+                '</div>';
+              }).join('')) +
         '</div>';
-      } else if (incContacts.length > 0) {
-        contactsHtml = '<div class="text-xs text-slate-600 pt-2 border-t"><strong>Listed Contacts (' + incContacts.length + '):</strong> ' + incContacts.map(function(c) { return escapeHtml(c.name || '') + (c.email ? ' (' + escapeHtml(c.email) + ')' : ''); }).join(', ') + '</div>';
+      } else {
+        // Field Changes Diff Section
+        const liveDiffs = pendingDiffSummary.fieldDiffs;
+        if (liveDiffs.length > 0) {
+          fieldsHtml = '<div class="space-y-1.5">' +
+            '<div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">' + (baseOrg ? 'Proposed Field Changes' : 'Submitted Organization Details') + '</div>' +
+            liveDiffs.map(function(d) {
+              return '<div class="review-diff-row">' +
+                '<div class="text-[11px] font-extrabold text-slate-800">' + escapeHtml(d.label) + '</div>' +
+                (d.before ? '<div class="text-[11px] text-slate-500"><strong>Current:</strong> ' + escapeHtml(d.before) + '</div>' : '') +
+                '<div class="text-xs font-semibold text-slate-900"><strong>' + (d.before ? 'Proposed:' : 'Value:') + '</strong> ' + escapeHtml(d.after) + '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>';
+        } else {
+          fieldsHtml = '<div class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border">No core organization text fields changed (contact or flyer update only).</div>';
+        }
+
+        // Contacts Diff Section
+        const incContacts = Array.isArray(payload.incomingContacts) ? payload.incomingContacts : [];
+        const cDiff = pendingDiffSummary.contactDiff;
+        if (cDiff.added.length > 0 || cDiff.updated.length > 0 || cDiff.removed.length > 0) {
+          contactsHtml = '<div class="space-y-1.5 pt-2 border-t">' +
+            '<div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">👥 Staff / POC Contact Changes</div>' +
+            cDiff.added.map(function(c) {
+              return '<div class="text-xs p-2 rounded-lg bg-emerald-50 border text-emerald-950"><strong>+ Add:</strong> ' + escapeHtml(c.name || 'Contact') + (c.email ? ' • ' + escapeHtml(c.email) : '') + (c.phone ? ' • ' + escapeHtml(c.phone) : '') + '</div>';
+            }).join('') +
+            cDiff.updated.map(function(u) {
+              return '<div class="text-xs p-2 rounded-lg bg-indigo-50 border text-slate-900"><strong>~ Update:</strong> ' + escapeHtml(u.after.name || '') + (u.after.email ? ' • ' + escapeHtml(u.after.email) : '') + ' <span class="text-[11px] text-slate-500">(was: ' + escapeHtml(u.before.name || '') + (u.before.email ? ', ' + escapeHtml(u.before.email) : '') + ')</span></div>';
+            }).join('') +
+            cDiff.removed.map(function(r) {
+              return '<div class="text-xs p-2 rounded-lg border" style="background-color:#FEF2F2; border-color:#FCA5A5; color:#991B1B;"><strong>− Remove:</strong> ' + escapeHtml(r.name || '') + (r.email ? ' • ' + escapeHtml(r.email) : '') + '</div>';
+            }).join('') +
+          '</div>';
+        } else if (incContacts.length > 0) {
+          contactsHtml = '<div class="text-xs text-slate-600 pt-2 border-t"><strong>Listed Contacts (' + incContacts.length + '):</strong> ' + incContacts.map(function(c) { return escapeHtml(c.name || '') + (c.email ? ' (' + escapeHtml(c.email) + ')' : ''); }).join(', ') + '</div>';
+        }
       }
 
       // Merge Conflict Choices (if applicable)
@@ -7917,7 +8497,7 @@ const htmlContent = `<!DOCTYPE html>
           '</div>'
         : '';
 
-      const submitterEmailSafe = String(item.submitter_email || '').trim().replace(/[\\r\\n<>]/g, '');
+      const submitterEmailSafe = sanitizeSafeEmailAddr(item.submitter_email);
       const cardHtml = '<div class="bg-white rounded-xl p-4 border shadow-sm space-y-3 mt-3">' +
         '<div class="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b">' +
           '<div class="space-y-1">' +
@@ -7930,9 +8510,14 @@ const htmlContent = `<!DOCTYPE html>
               (submitterEmailSafe ? ' (<a href="mailto:' + escapeHtml(submitterEmailSafe) + '" class="text-blue-700 font-semibold hover:underline">' + escapeHtml(submitterEmailSafe) + '</a>)' : '') +
               (item.created_at ? ' • ' + escapeHtml(formatShortTimestamp(item.created_at)) : '') +
             '</div>' +
+            (pendingVerifyBtnsHtml ? '<div class="flex flex-wrap items-center gap-1.5 pt-1">' + pendingVerifyBtnsHtml + '</div>' : '') +
           '</div>' +
-          (baseOrg ? '<button type="button" onclick="jumpToVsoCard(\\'' + escapeHtml(baseOrg.id) + '\\')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border cursor-pointer">👁️ View Current Card</button>' : '') +
+          '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<button type="button" onclick="toggleEditPendingItem(\\'' + escapeHtml(item.id) + '\\')" class="text-[11px] font-extrabold px-2.5 py-1 rounded-lg border cursor-pointer ' + (isEditingItem ? 'bg-navy text-white' : 'bg-white text-slate-800') + '">' + (isEditingItem ? '✓ Done Editing' : '✏️ Edit Before Approving') + '</button>' +
+            (baseOrg ? '<button type="button" onclick="jumpToVsoCard(\\'' + escapeHtml(baseOrg.id) + '\\')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border cursor-pointer">👁️ View Current Card</button>' : '') +
+          '</div>' +
         '</div>' +
+        (modNote ? '<div class="p-2.5 rounded-lg bg-blue-50 border text-xs text-slate-800"><strong>💬 Submitter Note:</strong> ' + escapeHtml(modNote) + '</div>' : '') +
         '<div class="' + (hasFlyer ? 'review-split-grid' : 'space-y-3') + '">' +
           '<div class="space-y-3">' +
             fieldsHtml +
@@ -7943,7 +8528,7 @@ const htmlContent = `<!DOCTYPE html>
         '</div>' +
         '<div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2">' +
           '<div class="flex flex-wrap items-center gap-2">' +
-            '<button type="button" id="rq-approve-btn" onclick="approveQueueItem(\\'' + escapeHtml(item.id) + '\\')" ' + (state.modActionBusy ? 'disabled ' : '') + 'class="bg-olive text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-sm cursor-pointer">✅ Approve &amp; Publish Live</button>' +
+            '<button type="button" id="rq-approve-btn" onclick="approveQueueItem(\\'' + escapeHtml(item.id) + '\\')" ' + (state.modActionBusy ? 'disabled ' : '') + 'class="bg-olive text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-sm cursor-pointer">' + (isEditingItem ? '✅ Save Edits &amp; Publish Live' : '✅ Approve &amp; Publish Live') + '</button>' +
             '<button type="button" onclick="toggleRejectBoxForItem(\\'' + escapeHtml(item.id) + '\\')" ' + (state.modActionBusy ? 'disabled ' : '') + 'class="bg-red-600 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-sm cursor-pointer">✕ Reject with Comment</button>' +
           '</div>' +
           (pending.length > 1 ? '<button type="button" onclick="navigatePendingSubmission(1)" class="text-xs font-bold text-slate-700 bg-slate-100 px-3 py-2 rounded-xl border cursor-pointer">⏭️ Skip to Next →</button>' : '') +
@@ -7961,8 +8546,24 @@ const htmlContent = `<!DOCTYPE html>
       const item = state.modPendingItems[idx];
       const payload = item.payload || {};
 
+      if (item._modEdited && Array.isArray(payload.incomingContacts)) {
+        payload.incomingContacts = payload.incomingContacts
+          .filter(function(c) { return c && ((c.name && c.name.trim()) || (c.email && c.email.trim()) || (c.phone && c.phone.trim())); })
+          .map(function(c) {
+            return Object.assign({}, c, {
+              name: formatContactWithRole(c.name, c.role) || c.name || '',
+              public_opt_in: c.public_opt_in !== false
+            });
+          });
+      }
+
       if (!isSupabaseConfigured()) {
+        const localBase = (item.target_org_id || payload.targetOrgId)
+          ? ORGANIZATIONS.find(function(o) { return o.id === (item.target_org_id || payload.targetOrgId); })
+          : null;
+        payload.changesDiff = computeOrgFieldDiffs(localBase, payload);
         state.modPendingItems.splice(idx, 1);
+        state.modEditingSubId = null;
         const localRes = applySubmissionPayloadLive(payload);
         renderReviewQueueModal();
         showToast('✅ Approved & published ' + localRes.org.name + '.');
@@ -7981,6 +8582,22 @@ const htmlContent = `<!DOCTYPE html>
         const freshBase = targetId
           ? ((await fetchFreshOrgFromSupabase(targetId)) || ORGANIZATIONS.find(function(o) { return o.id === targetId; }) || null)
           : null;
+
+        if (freshBase && !Array.isArray(payload.previousContacts)) {
+          payload.previousContacts = freshBase.staff_contacts || [];
+        }
+        if (freshBase && payload.previousEmail === undefined) {
+          payload.previousEmail = freshBase.email || '';
+        }
+        payload.changesDiff = computeOrgFieldDiffs(freshBase, payload);
+
+        if (item._modEdited) {
+          await fetch(getSupabaseUrl() + '/rest/v1/pending_submissions?id=eq.' + encodeURIComponent(item.id), {
+            method: 'PATCH',
+            headers: buildSupabaseHeaders(token, { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' }),
+            body: JSON.stringify({ payload: payload })
+          }).catch(function() {});
+        }
 
         const resolved = buildResolvedOrgFromPayload(freshBase, payload);
 
@@ -8023,10 +8640,9 @@ const htmlContent = `<!DOCTYPE html>
           loadReviewHistoryFromSupabase();
         } else {
           applyResolvedOrgInMemory(resolved, false);
-          const approvedMailto = item.submitter_email
-            ? buildSubmitterMailto(item.submitter_email, resolved.org.name, 'approved', '')
-            : '';
-          setReviewQueueNotice('<div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 border text-xs font-bold text-emerald-950"><span>✅ Approved &amp; published <strong>' + escapeHtml(resolved.org.name) + '</strong> live!</span><div class="flex items-center gap-2">' + (approvedMailto ? '<a href="' + escapeHtml(approvedMailto) + '" class="px-2.5 py-1 rounded-lg bg-gold-btn text-[11px] font-extrabold">✉️ Notify Submitter</a>' : '') + '<button type="button" onclick="dismissReviewQueueNotice()" class="px-2 py-0.5 rounded bg-white border text-slate-700 cursor-pointer">✕</button></div></div>');
+          const approvedDiffSummary = getSubmissionDiffSummary(null, payload, false);
+          const verifyBtnsNoticeHtml = buildModeratorEmailButtonsHtml(item, resolved.org, resolved.org.name, 'approved', approvedDiffSummary);
+          setReviewQueueNotice('<div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 border text-xs font-bold text-emerald-950"><span>✅ Approved &amp; published <strong>' + escapeHtml(resolved.org.name) + '</strong> live!</span><div class="flex flex-wrap items-center gap-2">' + verifyBtnsNoticeHtml + '<button type="button" onclick="dismissReviewQueueNotice()" class="px-2 py-0.5 rounded bg-white border text-slate-700 cursor-pointer">✕</button></div></div>');
           showToast('✅ Approved & published ' + resolved.org.name + ' live!');
           syncLiveDirectoryFromSupabase();
           loadReviewHistoryFromSupabase();
@@ -8036,14 +8652,15 @@ const htmlContent = `<!DOCTYPE html>
       } finally {
         state.modActionBusy = false;
         state.modRejectOpenForId = null;
+        state.modEditingSubId = null;
         renderReviewQueueModal();
       }
     }
 
     async function confirmRejectQueueItem(submissionId) {
-      if (state.modActionBusy) return;
+      if (state.modActionBusy) return false;
       const idx = (state.modPendingItems || []).findIndex(function(item) { return item.id === submissionId; });
-      if (idx === -1) return;
+      if (idx === -1) return false;
       const item = state.modPendingItems[idx];
       const payload = item.payload || {};
       const vsoName = payload.targetOrgName || payload.name || 'VSO Submission';
@@ -8121,6 +8738,7 @@ const htmlContent = `<!DOCTYPE html>
       } finally {
         state.modActionBusy = false;
         state.modRejectOpenForId = null;
+        state.modEditingSubId = null;
         renderReviewQueueModal();
       }
     }
