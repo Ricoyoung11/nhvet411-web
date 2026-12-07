@@ -214,7 +214,7 @@ function createAppHarness({ fetchMock = null } = {}) {
     URL,
     URLSearchParams,
     Blob: class {},
-    FileReader: class {}
+    FileReader: class { readAsDataURL() {} }
   };
   sandbox.globalThis = sandbox;
 
@@ -747,15 +747,17 @@ test('14. Public visitor security lockout & Supabase pending_submissions routing
   assert.equal(document.getElementById('review-queue-modal').classList.contains('hidden'), true, 'Review modal stays closed for public');
   assert.equal(document.getElementById('mod-auth-modal').classList.contains('hidden'), false, 'Redirects public user to Moderator Login modal');
 
-  // Public edit + flyer upload requires license checkbox, then routes to Storage + pending_submissions with Prefer: return=minimal
+  // Public edit pre-checks license box, but attaching a flyer via onFlyerSelected unchecks it until explicitly confirmed
   ctx.openEditModalForOrg('vso-030');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, true, 'Edit Existing pre-checks license box when no file is attached');
   document.getElementById('sub-phone').value = '(603) 555-9999';
   document.getElementById('sub-submitter-name').value = 'VSO Officer Pat';
   document.getElementById('sub-submitter-email').value = 'pat@vso.org';
-  vm.runInContext('state.uploadedFileObj = { name: "new-card.png", type: "image/png", size: 2048 }; state.uploadedFileName = "new-card.png";', ctx);
+  document.getElementById('sub-file').files = [{ name: 'new-card.png', type: 'image/png', size: 2048 }];
+  ctx.onFlyerSelected();
 
-  // Unchecked license box must block submission with zero network calls
-  assert.equal(document.getElementById('sub-license-checkbox').checked, false);
+  // Attaching flyer unchecks license box and must block submission with zero network calls
+  assert.equal(document.getElementById('sub-license-checkbox').checked, false, 'Attaching a flyer file must uncheck license box for non-logged-in user');
   assert.equal(await ctx.handleVsoSubmit({ preventDefault() {} }), false);
   assert.equal(calls.length, 0, 'Must NOT upload flyer or POST submission before license checkbox is checked');
 
@@ -1273,9 +1275,11 @@ test('23. Pre-Launch Hygiene #2: Third-party flyer media_authorized gate & requi
   ctx.openAmplifierModal('vso-001');
   assert.equal(document.getElementById('amplifier-modal').classList.contains('hidden'), true, 'openAmplifierModal must refuse unauthorized flyer');
 
-  // Opening submit modal resets #sub-license-checkbox to unchecked, and submitting unchecked is blocked
+  // Flyer upload modes ('new' and 'amplifier') default #sub-license-checkbox to unchecked, while Edit Existing pre-checks it
   ctx.openEditModalForOrg('vso-030');
-  assert.equal(document.getElementById('sub-license-checkbox').checked, false, 'License checkbox must default to unchecked when modal opens');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, true, 'Edit Existing pre-checks license checkbox when no flyer is attached');
+  ctx.setUploadMode('new');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, false, 'Upload Flyer mode must default license checkbox to unchecked');
   const blockedRes = await ctx.handleVsoSubmit({ preventDefault() {} });
   assert.equal(blockedRes, false, 'Unchecked license checkbox must block form submission');
   assert.equal(document.getElementById('sub-license-error').classList.contains('hidden'), false, 'Validation error message must display');
@@ -1455,6 +1459,190 @@ test('26. Site UX Polish Batch (#1-#9): 1A favicon, 211NH Help pill, desktop Adm
   ctx.closeWhatsNewModal();
   assert.equal(document.getElementById('whats-new-modal').classList.contains('hidden'), true);
 });
+
+test('27. Moderator & Editor CX Upgrades: Smart checkbox pre-check, required Submitter Email + Note, 1-click Verify Changes emails (Submitter/Prev/New), inline Edit-Before-Approving, and History Diff/Search/Restore', async () => {
+  const networkCalls = [];
+  let historyRows = [];
+  const fetchMock = async (url, opts = {}) => {
+    networkCalls.push({ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
+    if (url.includes('review_status=in.(approved,rejected)')) {
+      return { ok: true, status: 200, json: async () => historyRows };
+    }
+    if (url.includes('/rest/v1/pending_submissions') && (opts.method === 'POST' || opts.method === 'PATCH')) {
+      return { ok: true, status: 201, json: async () => ({}) };
+    }
+    if (url.includes('/rest/v1/organizations?id=eq.')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.includes('/rest/v1/rpc/approve_pending_submission')) {
+      const b = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, conflict: false, org_id: b.p_resolved_org.id, reviewed_by_name: 'Rico Mod' }) };
+    }
+    if (url.includes('/rest/v1/rpc/moderator_save_organization')) {
+      const b = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, org_id: b.p_org.id, saved_by: 'Rico Mod' }) };
+    }
+    return { ok: true, status: 200, json: async () => [] };
+  };
+
+  const { ctx, document, html } = createAppHarness({ fetchMock });
+  ctx.window.NHVET411_SUPABASE_URL = 'https://demo-proj.supabase.co';
+  ctx.window.NHVET411_SUPABASE_ANON_KEY = 'anon-key-123';
+
+  // 27a. Exact privacy note text + smart pre-check across modes for public user
+  assert.ok(html.includes('To help moderators - never shown publicly'), 'Submitter section must display exact requested privacy note');
+  ctx.openEditModalForOrg('vso-030');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, true, 'Edit Existing must auto-check authorization box');
+  ctx.openAddContactForOrg('vso-030');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, true, 'Add Contact must auto-check authorization box');
+  ctx.setUploadMode('amplifier');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, false, 'Attach Amplifier must leave authorization box unchecked');
+
+  // 27b. Public edit requires Submitter Email and captures optional Note to Moderator + previousEmail snapshot
+  const origEmail = vm.runInContext('ORGANIZATIONS.find(o => o.id === "vso-030").email', ctx);
+  const origPhone = vm.runInContext('ORGANIZATIONS.find(o => o.id === "vso-030").phone', ctx);
+  ctx.openEditModalForOrg('vso-030');
+  document.getElementById('sub-email').value = 'newdesk@dmavs.nh.gov';
+  document.getElementById('sub-phone').value = '(603) 271-9999';
+  document.getElementById('sub-submitter-email').value = '';
+  document.getElementById('sub-moderator-note').value = 'Switched main inbox to new veteran desk.';
+
+  const missingEmailRes = await ctx.handleVsoSubmit({ preventDefault() {} });
+  assert.equal(missingEmailRes, false, 'Public submission without submitter email must be blocked');
+  assert.equal(document.getElementById('sub-submitter-email-error').classList.contains('hidden'), false, 'Submitter email error must display');
+  assert.equal(networkCalls.length, 0, 'Zero network requests when submitter email is missing');
+
+  document.getElementById('sub-submitter-email').value = 'editor@veteranpost.org';
+  document.getElementById('sub-submitter-name').value = 'Chris Editor';
+  await ctx.handleVsoSubmit({ preventDefault() {} });
+
+  const postCall = networkCalls.find(c => c.url.includes('/rest/v1/pending_submissions') && c.method === 'POST');
+  assert.ok(postCall, 'Valid public submission must POST to pending_submissions');
+  assert.equal(postCall.body.submitter_email, 'editor@veteranpost.org');
+  assert.equal(postCall.body.payload.moderatorNote, 'Switched main inbox to new veteran desk.');
+  assert.equal(postCall.body.payload.previousEmail, origEmail, 'Payload must snapshot previous card email');
+  assert.equal(document.getElementById('sub-moderator-note').value, '', 'Moderator note input clears after successful submission');
+
+  // 27c. Signed-in Moderator: always pre-checked even on 'new' mode, submitter email NOT required, Pending Queue renders Note + 3 Verify buttons + Inline Edit-Before-Approving
+  vm.runInContext(`
+    state.modSession = { access_token: 'mod-tok', expires_at: Math.floor(Date.now()/1000) + 3600, user: { id: 'u-mod' } };
+    state.modProfile = { user_id: 'u-mod', email: 'mod@nhvet411.org', display_name: 'Rico Mod', role: 'admin' };
+  `, ctx);
+  ctx.updateModeratorUi();
+  assert.equal(document.getElementById('sub-submitter-email').required, false, 'Hidden submitter email must not stay HTML-required for logged-in moderators');
+  ctx.toggleSubmitModal(true);
+  ctx.setUploadMode('new');
+  assert.equal(document.getElementById('sub-license-checkbox').checked, true, 'Signed-in moderator gets pre-checked box across all modes');
+
+  // Load the submitted item into Pending Queue
+  vm.runInContext(`
+    state.modPendingItems = [{
+      id: 'sub-cx-1',
+      submission_type: 'update',
+      target_org_id: 'vso-030',
+      submitter_name: 'Chris Editor',
+      submitter_email: 'editor@veteranpost.org',
+      created_at: '2026-12-06T20:00:00Z',
+      payload: ${JSON.stringify(postCall.body.payload)}
+    }];
+    state.modPendingIndex = 0;
+    state.modReviewTab = 'pending';
+  `, ctx);
+  ctx.renderReviewQueueModal();
+  let rqHtml = document.getElementById('review-queue-body').innerHTML;
+  assert.ok(rqHtml.includes('Switched main inbox to new veteran desk.'), 'Pending queue must display Submitter Note');
+  assert.ok(rqHtml.includes('Verify Changes with Submitter'), 'Pending queue must show Verify Changes with Submitter button');
+  assert.ok(rqHtml.includes(`Check Previous Contact (${origEmail})`), 'When card email changed, Pending queue must show Check Previous Contact button');
+  assert.ok(rqHtml.includes('Check New Contact (newdesk@dmavs.nh.gov)'), 'When card email changed, Pending queue must show Check New Contact button');
+  assert.ok(rqHtml.includes(encodeURIComponent(`${origEmail} -> newdesk@dmavs.nh.gov`)), 'Pre-filled verification email must list exact Before -> After change');
+
+  // Inline Edit Before Approving: Moderator fixes phone typo & adds a contact with Role, then approves in 1 click
+  ctx.toggleEditPendingItem('sub-cx-1');
+  rqHtml = document.getElementById('review-queue-body').innerHTML;
+  assert.ok(rqHtml.includes('Inline Moderator Cleanup'), 'Inline edit panel must render inside Pending card');
+  assert.ok(rqHtml.includes('Save Edits &amp; Publish Live'), 'Approve button label updates during inline editing');
+
+  ctx.updatePendingItemField('sub-cx-1', 'phone', '(603) 271-7777');
+  ctx.addPendingItemContactRow('sub-cx-1');
+  const addedIdx = vm.runInContext('state.modPendingItems[0].payload.incomingContacts.length - 1', ctx);
+  ctx.updatePendingItemContact('sub-cx-1', addedIdx, 'name', 'Dana Vet');
+  ctx.updatePendingItemContact('sub-cx-1', addedIdx, 'role', 'Outreach Lead');
+  ctx.updatePendingItemContact('sub-cx-1', addedIdx, 'email', 'dana@dmavs.nh.gov');
+
+  await ctx.approveQueueItem('sub-cx-1');
+  const patchCall = networkCalls.find(c => c.url.includes('/rest/v1/pending_submissions?id=eq.sub-cx-1') && c.method === 'PATCH');
+  const approveRpc = networkCalls.find(c => c.url.includes('/rest/v1/rpc/approve_pending_submission'));
+  assert.ok(patchCall, 'Moderator inline edits must PATCH pending_submissions payload before approving');
+  assert.ok(approveRpc, 'Must invoke approve_pending_submission RPC');
+  assert.equal(approveRpc.body.p_resolved_org.phone, '(603) 271-7777', 'Approved org must use moderator-cleaned phone number');
+  assert.equal(approveRpc.body.p_resolved_org.email, 'newdesk@dmavs.nh.gov');
+  assert.ok(approveRpc.body.p_resolved_org.staff_contacts.some(c => c.name === 'Dana Vet (Outreach Lead)'), 'Moderator-added contact with role must format cleanly');
+
+  // 27d. History Tab: Approved item shows Verify emails (Submitter + Prev + New), Expandable Diff, Jump to Live Card, Search, Legacy fallback, and 1-click Restore Previous Values
+  const approvedPayloadSnapshot = patchCall.body.payload;
+  historyRows = [
+    {
+      id: 'sub-cx-1',
+      submission_type: 'update',
+      review_status: 'approved',
+      reviewed_by_name: 'Rico Mod',
+      reviewed_at: '2026-12-06T20:05:00Z',
+      created_at: '2026-12-06T20:00:00Z',
+      target_org_id: 'vso-030',
+      submitter_name: 'Chris Editor',
+      submitter_email: 'editor@veteranpost.org',
+      payload: approvedPayloadSnapshot
+    },
+    {
+      id: 'sub-legacy-blank-email',
+      submission_type: 'update',
+      review_status: 'approved',
+      reviewed_by_name: 'Rico Mod',
+      reviewed_at: '2026-12-05T15:00:00Z',
+      target_org_id: 'vso-031',
+      submitter_name: 'Community Contributor',
+      submitter_email: '',
+      payload: {
+        uploadMode: 'edit',
+        targetOrgId: 'vso-031',
+        targetOrgName: 'DAV New Hampshire',
+        changesDiff: [{ key: 'phone', label: 'Phone', before: '(603) 629-9391', after: '(603) 629-0000' }]
+      }
+    }
+  ];
+  await ctx.loadReviewHistoryFromSupabase();
+  ctx.setReviewQueueTab('history');
+  let histHtml = document.getElementById('review-queue-body').innerHTML;
+  assert.ok(histHtml.includes('Verify Changes with Submitter'), 'Approved History item must show Verify Changes with Submitter button');
+  assert.ok(histHtml.includes(`Check Previous Contact (${origEmail})`), 'Approved History item must show Check Previous Contact when card email changed');
+  assert.ok(histHtml.includes('Check New Contact (newdesk@dmavs.nh.gov)'), 'Approved History item must show Check New Contact when card email changed');
+  assert.ok(histHtml.includes('View Exact Changes'), 'History item must render expandable Before -> After diff drawer');
+  assert.ok(histHtml.includes('Jump to Live Card'), 'History item must include Jump to Live Card button');
+  assert.ok(histHtml.includes('Restore Previous Values'), 'Approved update item must offer Restore Previous Values');
+  assert.ok(histHtml.includes('Verify via Card Email'), 'Legacy approved item with blank submitter_email must fall back to card contact email');
+
+  // History live search narrows without losing container
+  ctx.onHistorySearchInput('DAV New Hampshire');
+  const filteredWrapHtml = document.getElementById('rq-history-cards-wrap').innerHTML;
+  assert.ok(filteredWrapHtml.includes('DAV New Hampshire'));
+  assert.equal(filteredWrapHtml.includes('Chris Editor'), false, 'History search must filter out non-matching items');
+  ctx.onHistorySearchInput('');
+
+  // Restore Previous Values restores pre-edit email, phone, and staff_contacts on vso-030 while preserving Concord statewide HQ flag
+  ctx.toggleRestoreConfirmForHistoryItem('sub-cx-1');
+  assert.ok(document.getElementById('review-queue-body').innerHTML.includes('Confirm Restore Live'));
+  const restoredOk = await ctx.confirmRestoreHistoryItem('sub-cx-1');
+  assert.equal(restoredOk, true);
+
+  const revertRpc = networkCalls.find(c => c.url.includes('/rest/v1/rpc/moderator_save_organization') && c.body.p_action === 'moderator_revert_submission');
+  assert.ok(revertRpc, 'Restore must invoke moderator_save_organization with moderator_revert_submission action');
+  assert.equal(revertRpc.body.p_org.email, origEmail, 'Must restore original DMAVS email');
+  assert.equal(revertRpc.body.p_org.phone, origPhone, 'Must restore original DMAVS phone');
+  assert.equal(revertRpc.body.p_org.is_statewide, true, 'Restoring Concord statewide HQ must preserve is_statewide: true');
+  assert.equal(revertRpc.body.p_org.staff_contacts.some(c => c.name.includes('Dana Vet')), false, 'Must restore previous staff_contacts snapshot');
+  assert.ok(document.getElementById('review-queue-body').innerHTML.includes('Restored'), 'Restored History item displays Restored badge');
+});
+
 
 
 
